@@ -1,0 +1,907 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+    PenTool, 
+    CheckCircle, 
+    AlertCircle, 
+    BookOpen, 
+    GraduationCap, 
+    RefreshCw,
+    Info,
+    ChevronDown,
+    ChevronUp,
+    Lightbulb,
+    Sparkles,
+    MessageSquare,
+    ListOrdered,
+    Search,
+    BarChart,
+    Network
+} from 'lucide-react';
+
+// Sujets d'exemple typiques du TestDaF
+const TESTDAF_TOPICS = [
+    {
+        id: 1,
+        title: "Studiengebühren an deutschen Hochschulen",
+        description: "Diskutieren Sie die Vor- und Nachteile der Einführung von Studiengebühren. Nehmen Sie Stellung und begründen Sie Ihre Meinung. Gehen Sie dabei auch auf die Situation in Ihrem Heimatland ein.",
+        graphContext: "Eine Grafik zeigt, dass die staatlichen Ausgaben für Bildung sinken, während die Zahl der Studierenden steigt."
+    },
+    {
+        id: 2,
+        title: "Home-Office als Standard-Arbeitsmodell",
+        description: "Immer mehr Unternehmen bieten Home-Office an. Beschreiben Sie die Entwicklung, wie in der Grafik dargestellt. Diskutieren Sie die Auswirkungen auf Arbeitnehmer und Unternehmen. Wie bewerten Sie diese Entwicklung?",
+        graphContext: "Eine Grafik zeigt einen starken Anstieg der Home-Office-Tage pro Woche über die letzten 5 Jahre."
+    },
+    {
+        id: 3,
+        title: "Autofreie Innenstädte",
+        description: "Viele Großstädte planen, ihre Zentren für den privaten Autoverkehr zu sperren. Fassen Sie die wichtigsten Aussagen des Textes zusammen. Diskutieren Sie mögliche Alternativen zum Auto und äußern Sie Ihre eigene Meinung zu diesem Vorhaben.",
+        graphContext: "Keine Grafik in diesem Aufgabentyp, Fokus liegt auf Argumentation und Alternativen."
+    }
+];
+
+// Instructions système pour Gemini pour agir comme correcteur TestDaF
+const SYSTEM_PROMPT = `
+Du bist ein hochqualifizierter Prüfer für das TestDaF (Test Deutsch als Fremdsprache) Zertifikat, spezialisiert auf den Prüfungsteil "Schriftlicher Ausdruck" (Niveau C1/C2).
+Deine Aufgabe ist es, den Aufsatz des Schülers detailliert, konstruktiv und präzise zu korrigieren und zu bewerten.
+
+Formatiere deine Antwort IMMER als gültiges JSON mit der folgenden Struktur:
+{
+    "estimatedLevel": "TDN 3 / TDN 4 / TDN 5 / Unter TDN 3",
+    "generalFeedback": "Eine kurze, ermutigende Zusammenfassung der Leistung.",
+    "corrections": [
+        {
+            "original": "der falsch geschriebene Textausschnitt",
+            "correction": "die korrekte Version",
+            "explanation": "Erklärung des Fehlers (Grammatik, Vokabular, Stil) auf Deutsch."
+        }
+    ],
+    "criteriaEvaluation": {
+        "taskFulfillment": "Bewertung der Aufgabenerfüllung (Einleitung, Grafikbeschreibung, Argumentation, Schluss).",
+        "coherence": "Bewertung von Textaufbau, Kohäsion und Konnektoren.",
+        "vocabulary": "Bewertung des Wortschatzes (Vielfalt, Genauigkeit, C1/C2-Niveau).",
+        "grammar": "Bewertung der grammatikalischen Korrektheit und Komplexität (Syntax, Morphologie)."
+    },
+    "improvementTips": [
+        "Tipp 1 für das nächste Mal",
+        "Tipp 2...",
+        "Tipp 3..."
+    ]
+}
+
+WICHTIG: 
+- Sei streng, aber fair. Das Niveau ist C1/C2, also achte auf komplexe Satzstrukturen, passenden akademischen Wortschatz und fehlerfreie Grammatik.
+- Die "corrections" Liste muss spezifische Zitate aus dem Text des Schülers enthalten.
+- Antworte AUSSCHLIESSLICH im JSON-Format. Keine Einleitung, kein Markdown außerhalb des JSON.
+`;
+
+export default function TestDafTrainer() {
+    const [selectedTopic, setSelectedTopic] = useState(TESTDAF_TOPICS[0]);
+    const [essayText, setEssayText] = useState("");
+    const [isAnalyzing, setIsAnalyzing] = useState(false);
+    const [result, setResult] = useState(null);
+    const [error, setError] = useState("");
+    const [wordCount, setWordCount] = useState(0);
+
+    // New States for added AI features
+    const [isGeneratingIdeas, setIsGeneratingIdeas] = useState(false);
+    const [ideas, setIdeas] = useState(null);
+    const [sentenceInput, setSentenceInput] = useState("");
+    const [isEnhancing, setIsEnhancing] = useState(false);
+    const [enhancedSentences, setEnhancedSentences] = useState(null);
+
+    const [isGeneratingOutline, setIsGeneratingOutline] = useState(false);
+    const [outline, setOutline] = useState(null);
+    const [synonymInput, setSynonymInput] = useState("");
+    const [isFindingSynonyms, setIsFindingSynonyms] = useState(false);
+    const [synonyms, setSynonyms] = useState(null);
+
+    // Feature 5 & 6 States
+    const [graphDataInput, setGraphDataInput] = useState("");
+    const [isGeneratingGraphText, setIsGeneratingGraphText] = useState(false);
+    const [graphTexts, setGraphTexts] = useState(null);
+
+    const [argumentInput, setArgumentInput] = useState("");
+    const [isExpandingArgument, setIsExpandingArgument] = useState(false);
+    const [expandedArgument, setExpandedArgument] = useState(null);
+
+    const textAreaRef = useRef(null);
+
+    // Mettre à jour le compteur de mots
+    useEffect(() => {
+        const words = essayText.trim().split(/\s+/).filter(word => word.length > 0);
+        setWordCount(words.length);
+    }, [essayText]);
+
+    // Fonction pour appeler l'API Gemini
+    const analyzeEssay = async () => {
+        if (wordCount < 50) {
+            setError("Bitte schreiben Sie mindestens 50 Wörter, um eine sinnvolle Korrektur zu erhalten.");
+            return;
+        }
+        
+        setError("");
+        setIsAnalyzing(true);
+        setResult(null);
+
+        const apiKey = ""; // L'API Key sera injectée par Canvas
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const userPrompt = `
+        Thema: ${selectedTopic.title}
+        Aufgabe: ${selectedTopic.description}
+        Grafik-Kontext: ${selectedTopic.graphContext}
+        
+        Aufsatz des Schülers:
+        """
+        ${essayText}
+        """
+        `;
+
+        const payload = {
+            contents: [{ parts: [{ text: userPrompt }] }],
+            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            generationConfig: {
+                responseMimeType: "application/json"
+            }
+        };
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`API Fehler: ${response.status}`);
+            }
+
+            const data = await response.json();
+            
+            if (data.candidates && data.candidates.length > 0 && data.candidates[0].content.parts.length > 0) {
+                const jsonText = data.candidates[0].content.parts[0].text;
+                try {
+                    const parsedResult = JSON.parse(jsonText);
+                    setResult(parsedResult);
+                } catch (parseError) {
+                    console.error("Fehler beim Parsen der JSON-Antwort:", jsonText);
+                    setError("Die Antwort des Servers konnte nicht verarbeitet werden. Bitte versuchen Sie es erneut.");
+                }
+            } else {
+                setError("Es wurde keine gültige Antwort vom Modell empfangen.");
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Ein Fehler ist aufgetreten. Bitte überprüfen Sie Ihre Netzwerkverbindung und versuchen Sie es erneut.");
+        } finally {
+            setIsAnalyzing(false);
+        }
+    };
+
+    // Feature 1: AI Idea Generator
+    const generateIdeas = async () => {
+        setIsGeneratingIdeas(true);
+        setIdeas(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Thema: ${selectedTopic.title}\nAufgabe: ${selectedTopic.description}\nGeneriere 2 starke Pro-Argumente und 2 starke Contra-Argumente für dieses Thema auf Deutsch (Niveau C1).`;
+        const systemPrompt = `Du bist ein TestDaF Vorbereitungsassistent. Antworte AUSSCHLIESSLICH als gültiges JSON: {"pro": ["arg1", "arg2"], "contra": ["arg1", "arg2"]}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setIdeas(JSON.parse(data.candidates[0].content.parts[0].text));
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Generieren der Ideen.");
+        } finally {
+            setIsGeneratingIdeas(false);
+        }
+    };
+
+    // Feature 2: AI Sentence Enhancer
+    const enhanceSentence = async () => {
+        if (!sentenceInput.trim()) return;
+        setIsEnhancing(true);
+        setEnhancedSentences(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Einfacher Satz: "${sentenceInput}"\nBitte formuliere diesen Satz in 3 verschiedene, sehr anspruchsvolle, akademische Varianten (C1/C2 Niveau) um, die perfekt für einen TestDaF Aufsatz sind.`;
+        const systemPrompt = `Du bist ein Sprachexperte für Deutsch. Antworte AUSSCHLIESSLICH als gültiges JSON: {"varianten": ["variante 1", "variante 2", "variante 3"]}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setEnhancedSentences(JSON.parse(data.candidates[0].content.parts[0].text).varianten);
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Umformulieren des Satzes.");
+        } finally {
+            setIsEnhancing(false);
+        }
+    };
+
+    // Feature 3: AI Outline Generator
+    const generateOutline = async () => {
+        setIsGeneratingOutline(true);
+        setOutline(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Thema: ${selectedTopic.title}\nAufgabe: ${selectedTopic.description}\nErstelle eine strukturierte Gliederung für diesen TestDaF-Aufsatz.`;
+        const systemPrompt = `Du bist ein TestDaF Vorbereitungsassistent. Antworte AUSSCHLIESSLICH als gültiges JSON mit dieser Struktur:
+        {
+            "einleitung": ["punkt 1", "punkt 2"],
+            "grafikbeschreibung": ["punkt 1", "punkt 2"],
+            "argumentation": ["punkt 1", "punkt 2"],
+            "schluss": ["punkt 1", "punkt 2"]
+        }`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setOutline(JSON.parse(data.candidates[0].content.parts[0].text));
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Generieren der Gliederung.");
+        } finally {
+            setIsGeneratingOutline(false);
+        }
+    };
+
+    // Feature 4: AI Contextual Synonym Finder
+    const findSynonyms = async () => {
+        if (!synonymInput.trim()) return;
+        setIsFindingSynonyms(true);
+        setSynonyms(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Wort: "${synonymInput}"\nBitte nenne 3-4 hochsprachliche Synonyme (C1/C2 Niveau) für dieses Wort, die perfekt für einen akademischen TestDaF Aufsatz sind. Gib zu jedem Synonym ein kurzes Beispiel.`;
+        const systemPrompt = `Du bist ein Sprachexperte für Deutsch. Antworte AUSSCHLIESSLICH als gültiges JSON mit dieser Struktur:
+        {
+            "synonyme": [
+                { "wort": "Synonym 1", "beispiel": "Beispielsatz 1" },
+                { "wort": "Synonym 2", "beispiel": "Beispielsatz 2" }
+            ]
+        }`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setSynonyms(JSON.parse(data.candidates[0].content.parts[0].text).synonyme);
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Suchen von Synonymen.");
+        } finally {
+            setIsFindingSynonyms(false);
+        }
+    };
+
+    // Feature 5: AI Graph Description Assistant
+    const generateGraphDescription = async () => {
+        if (!graphDataInput.trim()) return;
+        setIsGeneratingGraphText(true);
+        setGraphTexts(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Rohdaten: "${graphDataInput}"\nBitte formuliere diese Daten in 3 verschiedene, sehr anspruchsvolle und akademische Sätze um, die perfekt für den Teil "Grafikbeschreibung" in einem TestDaF-Aufsatz (C1/C2 Niveau) geeignet sind.`;
+        const systemPrompt = `Du bist ein Sprachexperte für Deutsch. Antworte AUSSCHLIESSLICH als gültiges JSON mit dieser Struktur: {"beschreibungen": ["Satz 1", "Satz 2", "Satz 3"]}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setGraphTexts(JSON.parse(data.candidates[0].content.parts[0].text).beschreibungen);
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Generieren der Grafikbeschreibung.");
+        } finally {
+            setIsGeneratingGraphText(false);
+        }
+    };
+
+    // Feature 6: AI Argument Expander
+    const expandArgument = async () => {
+        if (!argumentInput.trim()) return;
+        setIsExpandingArgument(true);
+        setExpandedArgument(null);
+        setError("");
+
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        const prompt = `Einfaches Argument: "${argumentInput}"\nEntwickle daraus einen zusammenhängenden, akademischen Absatz (ca. 3-5 Sätze, C1/C2-Niveau) für einen TestDaF-Aufsatz. Baue das Argument logisch auf (Behauptung, Begründung, Beispiel, Fazit).`;
+        const systemPrompt = `Du bist ein Sprachexperte für Deutsch. Antworte AUSSCHLIESSLICH als gültiges JSON mit dieser Struktur: {"absatz": "Der vollständig ausformulierte Absatz..."}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+            const data = await response.json();
+            if (data.candidates && data.candidates[0].content.parts[0].text) {
+                setExpandedArgument(JSON.parse(data.candidates[0].content.parts[0].text).absatz);
+            }
+        } catch (err) {
+            console.error(err);
+            setError("Fehler beim Entwickeln des Arguments.");
+        } finally {
+            setIsExpandingArgument(false);
+        }
+    };
+
+    const handleTopicChange = (e) => {
+        const topicId = parseInt(e.target.value);
+        const topic = TESTDAF_TOPICS.find(t => t.id === topicId);
+        setSelectedTopic(topic);
+        setEssayText(""); // Clear text when topic changes
+        setResult(null);
+        setIdeas(null); // Clear ideas on topic change
+        setOutline(null);
+        setSynonyms(null);
+        setSynonymInput("");
+        setEnhancedSentences(null);
+        setSentenceInput("");
+        setGraphTexts(null);
+        setGraphDataInput("");
+        setExpandedArgument(null);
+        setArgumentInput("");
+    };
+
+    return (
+        <div className="min-h-screen bg-slate-50 text-slate-900 font-sans p-4 md:p-8">
+            <div className="max-w-6xl mx-auto space-y-8">
+                
+                {/* Header */}
+                <header className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                        <div className="bg-blue-600 p-3 rounded-lg text-white">
+                            <GraduationCap size={28} />
+                        </div>
+                        <div>
+                            <h1 className="text-2xl font-bold text-slate-800">TestDaF Schreib-Trainer</h1>
+                            <p className="text-slate-500 text-sm">C1/C2 Niveau Korrektur & Analyse</p>
+                        </div>
+                    </div>
+                    <div className="text-sm bg-blue-50 text-blue-700 px-4 py-2 rounded-full border border-blue-100 flex items-center gap-2">
+                        <Info size={16} />
+                        KI-gestützte Bewertung
+                    </div>
+                </header>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                    
+                    {/* Left Column: Input Area */}
+                    <div className="space-y-6">
+                        
+                        {/* Topic Selector */}
+                        <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">
+                            <label className="block text-sm font-semibold text-slate-700 mb-2 flex items-center gap-2">
+                                <BookOpen size={18} />
+                                Wähle ein Thema (Aufgabe)
+                            </label>
+                            <select 
+                                className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-base rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-3 transition-colors"
+                                value={selectedTopic.id}
+                                onChange={handleTopicChange}
+                            >
+                                {TESTDAF_TOPICS.map(topic => (
+                                    <option key={topic.id} value={topic.id}>{topic.title}</option>
+                                ))}
+                            </select>
+
+                            <div className="mt-4 p-4 bg-amber-50 rounded-lg border border-amber-100">
+                                <h3 className="font-semibold text-amber-900 mb-1">Aufgabenstellung:</h3>
+                                <p className="text-amber-800 text-sm leading-relaxed">{selectedTopic.description}</p>
+                                <div className="mt-3 text-sm text-amber-700 bg-white/50 p-2 rounded border border-amber-200/50">
+                                    <span className="font-medium">Hinweis zur Grafik:</span> {selectedTopic.graphContext}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* AI Writing Tools */}
+                        <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 space-y-6">
+                            <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2 border-b pb-2">
+                                <Sparkles size={20} className="text-blue-600" />
+                                KI-Schreibwerkzeuge
+                            </h2>
+                            
+                            {/* Idea Generator */}
+                            <div className="space-y-3">
+                                <div className="flex justify-between items-center">
+                                    <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                        <Lightbulb size={16} className="text-amber-500" />
+                                        Ideengenerator (Pro/Contra)
+                                    </h3>
+                                    <button 
+                                        onClick={generateIdeas}
+                                        disabled={isGeneratingIdeas}
+                                        className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1"
+                                    >
+                                        {isGeneratingIdeas ? <RefreshCw size={14} className="animate-spin" /> : "Ideen sammeln"}
+                                    </button>
+                                </div>
+                                {ideas && (
+                                    <div className="grid grid-cols-2 gap-3 text-sm">
+                                        <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-3">
+                                            <strong className="text-emerald-700 block mb-1">Pro</strong>
+                                            <ul className="list-disc pl-4 text-emerald-800 space-y-1">
+                                                {ideas.pro.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div className="bg-red-50 border border-red-100 rounded-lg p-3">
+                                            <strong className="text-red-700 block mb-1">Contra</strong>
+                                            <ul className="list-disc pl-4 text-red-800 space-y-1">
+                                                {ideas.contra.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Outline Generator */}
+                            <div className="space-y-3 pt-4 border-t border-slate-100">
+                                <div className="flex justify-between items-center">
+                                    <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                        <ListOrdered size={16} className="text-pink-500" />
+                                        Aufsatz-Gliederung (Struktur)
+                                    </h3>
+                                    <button 
+                                        onClick={generateOutline}
+                                        disabled={isGeneratingOutline}
+                                        className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1"
+                                    >
+                                        {isGeneratingOutline ? <RefreshCw size={14} className="animate-spin" /> : "Struktur planen"}
+                                    </button>
+                                </div>
+                                {outline && (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+                                        <div className="bg-pink-50 border border-pink-100 rounded-lg p-3">
+                                            <strong className="text-pink-700 block mb-1">Einleitung</strong>
+                                            <ul className="list-disc pl-4 text-pink-800 space-y-1 text-xs">
+                                                {outline.einleitung.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div className="bg-pink-50 border border-pink-100 rounded-lg p-3">
+                                            <strong className="text-pink-700 block mb-1">Grafikbeschreibung</strong>
+                                            <ul className="list-disc pl-4 text-pink-800 space-y-1 text-xs">
+                                                {outline.grafikbeschreibung.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div className="bg-pink-50 border border-pink-100 rounded-lg p-3">
+                                            <strong className="text-pink-700 block mb-1">Argumentation</strong>
+                                            <ul className="list-disc pl-4 text-pink-800 space-y-1 text-xs">
+                                                {outline.argumentation.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div className="bg-pink-50 border border-pink-100 rounded-lg p-3">
+                                            <strong className="text-pink-700 block mb-1">Schluss</strong>
+                                            <ul className="list-disc pl-4 text-pink-800 space-y-1 text-xs">
+                                                {outline.schluss.map((arg, i) => <li key={i}>{arg}</li>)}
+                                            </ul>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Synonym Finder */}
+                            <div className="space-y-3 pt-4 border-t border-slate-100">
+                                <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                    <Search size={16} className="text-orange-500" />
+                                    Wortschatz-Booster (C1/C2 Synonyme)
+                                </h3>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="text" 
+                                        value={synonymInput}
+                                        onChange={(e) => setSynonymInput(e.target.value)}
+                                        placeholder="z.B. wichtig, machen, gut..."
+                                        className="flex-1 text-sm bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
+                                        onKeyDown={(e) => e.key === 'Enter' && findSynonyms()}
+                                    />
+                                    <button 
+                                        onClick={findSynonyms}
+                                        disabled={isFindingSynonyms || !synonymInput.trim()}
+                                        className="bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center min-w-[100px]"
+                                    >
+                                        {isFindingSynonyms ? <RefreshCw size={16} className="animate-spin" /> : "Suchen"}
+                                    </button>
+                                </div>
+                                {synonyms && (
+                                    <div className="bg-orange-50 border border-orange-100 rounded-lg p-3 space-y-2 text-sm">
+                                        <ul className="space-y-2">
+                                            {synonyms.map((item, i) => (
+                                                <li key={i} className="text-orange-900 bg-white p-2 rounded border border-orange-100">
+                                                    <span className="font-bold text-orange-600 block">{item.wort}</span>
+                                                    <span className="text-xs text-slate-500 italic block mt-0.5">"{item.beispiel}"</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Sentence Enhancer */}
+                            <div className="space-y-3 pt-4 border-t border-slate-100">
+                                <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                    <MessageSquare size={16} className="text-indigo-500" />
+                                    Satz-Veredler (C1/C2 Stil)
+                                </h3>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="text" 
+                                        value={sentenceInput}
+                                        onChange={(e) => setSentenceInput(e.target.value)}
+                                        placeholder="z.B. Viele Leute denken, dass Autos schlecht sind."
+                                        className="flex-1 text-sm bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
+                                        onKeyDown={(e) => e.key === 'Enter' && enhanceSentence()}
+                                    />
+                                    <button 
+                                        onClick={enhanceSentence}
+                                        disabled={isEnhancing || !sentenceInput.trim()}
+                                        className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center min-w-[100px]"
+                                    >
+                                        {isEnhancing ? <RefreshCw size={16} className="animate-spin" /> : "Veredeln"}
+                                    </button>
+                                </div>
+                                {enhancedSentences && (
+                                    <div className="bg-indigo-50 border border-indigo-100 rounded-lg p-3 space-y-2 text-sm">
+                                        <strong className="text-indigo-800 block mb-1">Akademische Alternativen:</strong>
+                                        <ul className="space-y-2">
+                                            {enhancedSentences.map((satz, i) => (
+                                                <li key={i} className="flex gap-2 text-indigo-900 bg-white p-2 rounded border border-indigo-50">
+                                                    <span className="text-indigo-400 font-bold">{i+1}.</span> {satz}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Graph Description Assistant */}
+                            <div className="space-y-3 pt-4 border-t border-slate-100">
+                                <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                    <BarChart size={16} className="text-cyan-500" />
+                                    Grafik-Beschreiber (Daten → Sätze)
+                                </h3>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="text" 
+                                        value={graphDataInput}
+                                        onChange={(e) => setGraphDataInput(e.target.value)}
+                                        placeholder="z.B. Studenten stiegen von 2 Mio auf 3 Mio (2010-2020)"
+                                        className="flex-1 text-sm bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
+                                        onKeyDown={(e) => e.key === 'Enter' && generateGraphDescription()}
+                                    />
+                                    <button 
+                                        onClick={generateGraphDescription}
+                                        disabled={isGeneratingGraphText || !graphDataInput.trim()}
+                                        className="bg-cyan-600 hover:bg-cyan-700 disabled:bg-slate-300 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center min-w-[100px]"
+                                    >
+                                        {isGeneratingGraphText ? <RefreshCw size={16} className="animate-spin" /> : "Formulieren"}
+                                    </button>
+                                </div>
+                                {graphTexts && (
+                                    <div className="bg-cyan-50 border border-cyan-100 rounded-lg p-3 space-y-2 text-sm">
+                                        <strong className="text-cyan-800 block mb-1">Passende Redemittel:</strong>
+                                        <ul className="space-y-2">
+                                            {graphTexts.map((satz, i) => (
+                                                <li key={i} className="flex gap-2 text-cyan-900 bg-white p-2 rounded border border-cyan-50">
+                                                    <span className="text-cyan-400 font-bold">{i+1}.</span> {satz}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Argument Expander */}
+                            <div className="space-y-3 pt-4 border-t border-slate-100">
+                                <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                    <Network size={16} className="text-purple-500" />
+                                    Argument-Entwickler (Absatzaufbau)
+                                </h3>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="text" 
+                                        value={argumentInput}
+                                        onChange={(e) => setArgumentInput(e.target.value)}
+                                        placeholder="z.B. Autos verschmutzen die Umwelt sehr stark."
+                                        className="flex-1 text-sm bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
+                                        onKeyDown={(e) => e.key === 'Enter' && expandArgument()}
+                                    />
+                                    <button 
+                                        onClick={expandArgument}
+                                        disabled={isExpandingArgument || !argumentInput.trim()}
+                                        className="bg-purple-600 hover:bg-purple-700 disabled:bg-slate-300 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center min-w-[100px]"
+                                    >
+                                        {isExpandingArgument ? <RefreshCw size={16} className="animate-spin" /> : "Entwickeln"}
+                                    </button>
+                                </div>
+                                {expandedArgument && (
+                                    <div className="bg-purple-50 border border-purple-100 rounded-lg p-4 text-sm">
+                                        <strong className="text-purple-800 block mb-2">Ausformulierter Absatz (C1):</strong>
+                                        <p className="text-purple-900 bg-white p-3 rounded border border-purple-50 leading-relaxed">
+                                            {expandedArgument}
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Editor */}
+                        <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 flex flex-col h-[500px]">
+                            <div className="flex justify-between items-center mb-3">
+                                <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                    <PenTool size={18} />
+                                    Dein Aufsatz
+                                </label>
+                                <span className={`text-xs font-medium px-2 py-1 rounded-full ${wordCount < 200 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                    {wordCount} Wörter (Empfohlen: ~250-300)
+                                </span>
+                            </div>
+                            
+                            <textarea
+                                ref={textAreaRef}
+                                className="flex-1 w-full bg-slate-50 border border-slate-300 rounded-lg p-4 text-base leading-relaxed focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none transition-shadow"
+                                placeholder="Schreiben Sie hier Ihren Text. Achten Sie auf Einleitung, Überleitungen und eine klare Argumentationsstruktur..."
+                                value={essayText}
+                                onChange={(e) => setEssayText(e.target.value)}
+                                disabled={isAnalyzing}
+                            />
+
+                            {error && (
+                                <div className="mt-4 p-3 bg-red-50 text-red-700 rounded-lg border border-red-200 flex items-center gap-2 text-sm">
+                                    <AlertCircle size={16} />
+                                    {error}
+                                </div>
+                            )}
+
+                            <button
+                                onClick={analyzeEssay}
+                                disabled={isAnalyzing || essayText.trim().length === 0}
+                                className={`mt-4 w-full py-3 px-4 rounded-xl font-semibold flex items-center justify-center gap-2 transition-all ${
+                                    isAnalyzing || essayText.trim().length === 0
+                                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white shadow-md hover:shadow-lg active:scale-[0.98]'
+                                }`}
+                            >
+                                {isAnalyzing ? (
+                                    <>
+                                        <RefreshCw size={20} className="animate-spin" />
+                                        Analysiere Text...
+                                    </>
+                                ) : (
+                                    <>
+                                        <CheckCircle size={20} />
+                                        Aufsatz korrigieren lassen
+                                    </>
+                                )}
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Right Column: Results Area */}
+                    <div className="space-y-6">
+                        {!result && !isAnalyzing && (
+                            <div className="bg-white rounded-2xl p-10 shadow-sm border border-slate-200 h-full flex flex-col items-center justify-center text-center opacity-70">
+                                <div className="bg-slate-100 p-4 rounded-full mb-4">
+                                    <BookOpen size={48} className="text-slate-400" />
+                                </div>
+                                <h3 className="text-lg font-semibold text-slate-700 mb-2">Warten auf deinen Text</h3>
+                                <p className="text-slate-500 max-w-sm">
+                                    Schreibe deinen Aufsatz auf der linken Seite und klicke auf "Korrigieren lassen", um detailliertes Feedback auf TestDaF-Niveau zu erhalten.
+                                </p>
+                            </div>
+                        )}
+
+                        {isAnalyzing && (
+                            <div className="bg-white rounded-2xl p-10 shadow-sm border border-slate-200 h-full flex flex-col items-center justify-center text-center space-y-4">
+                                <div className="relative w-20 h-20">
+                                    <div className="absolute inset-0 border-4 border-slate-200 rounded-full"></div>
+                                    <div className="absolute inset-0 border-4 border-blue-600 rounded-full border-t-transparent animate-spin"></div>
+                                </div>
+                                <p className="text-slate-600 font-medium animate-pulse">Dein Text wird vom C1/C2 Prüfer gelesen und analysiert...</p>
+                            </div>
+                        )}
+
+                        {result && !isAnalyzing && (
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col h-[800px]">
+                                
+                                {/* Result Header */}
+                                <div className="bg-slate-800 text-white p-6">
+                                    <div className="flex justify-between items-center mb-4">
+                                        <h2 className="text-xl font-bold flex items-center gap-2">
+                                            <CheckCircle className="text-emerald-400" />
+                                            Auswertung
+                                        </h2>
+                                        <div className="bg-slate-700 px-4 py-2 rounded-lg border border-slate-600">
+                                            <span className="text-sm text-slate-300 block mb-1">Geschätztes Niveau:</span>
+                                            <span className="text-xl font-bold text-amber-400">{result.estimatedLevel}</span>
+                                        </div>
+                                    </div>
+                                    <p className="text-slate-200 text-sm leading-relaxed">
+                                        {result.generalFeedback}
+                                    </p>
+                                </div>
+
+                                {/* Result Content Scrollable Area */}
+                                <div className="flex-1 overflow-y-auto p-6 space-y-8 custom-scrollbar">
+                                    
+                                    {/* Evaluation Criteria */}
+                                    <section>
+                                        <h3 className="text-lg font-bold text-slate-800 mb-4 border-b pb-2">Bewertungskriterien</h3>
+                                        <div className="grid gap-4">
+                                            <CriterionCard title="Aufgabenerfüllung" content={result.criteriaEvaluation.taskFulfillment} />
+                                            <CriterionCard title="Kohärenz & Textaufbau" content={result.criteriaEvaluation.coherence} />
+                                            <CriterionCard title="Wortschatz (C1/C2)" content={result.criteriaEvaluation.vocabulary} />
+                                            <CriterionCard title="Grammatik & Strukturen" content={result.criteriaEvaluation.grammar} />
+                                        </div>
+                                    </section>
+
+                                    {/* Corrections */}
+                                    <section>
+                                        <h3 className="text-lg font-bold text-slate-800 mb-4 border-b pb-2 flex items-center gap-2">
+                                            <PenTool size={20} className="text-blue-600"/>
+                                            Detailkorrekturen
+                                        </h3>
+                                        {result.corrections && result.corrections.length > 0 ? (
+                                            <div className="space-y-4">
+                                                {result.corrections.map((correction, index) => (
+                                                    <CorrectionItem key={index} data={correction} />
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            <div className="p-4 bg-emerald-50 text-emerald-700 rounded-lg border border-emerald-200">
+                                                Hervorragend! Es wurden keine größeren Fehler gefunden.
+                                            </div>
+                                        )}
+                                    </section>
+
+                                    {/* Improvement Tips */}
+                                    <section>
+                                        <h3 className="text-lg font-bold text-slate-800 mb-4 border-b pb-2">Tipps zur Verbesserung</h3>
+                                        <ul className="space-y-3">
+                                            {result.improvementTips.map((tip, index) => (
+                                                <li key={index} className="flex gap-3 bg-blue-50/50 p-3 rounded-lg border border-blue-100">
+                                                    <div className="mt-0.5 text-blue-600 font-bold bg-blue-100 w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-sm">
+                                                        {index + 1}
+                                                    </div>
+                                                    <span className="text-slate-700 text-sm leading-relaxed">{tip}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </section>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+            
+            {/* Minimalist style tag for custom scrollbar */}
+            <style dangerouslySetInnerHTML={{__html: `
+                .custom-scrollbar::-webkit-scrollbar {
+                    width: 6px;
+                }
+                .custom-scrollbar::-webkit-scrollbar-track {
+                    background: transparent;
+                }
+                .custom-scrollbar::-webkit-scrollbar-thumb {
+                    background-color: #cbd5e1;
+                    border-radius: 20px;
+                }
+            `}} />
+        </div>
+    );
+}
+
+// Sous-composant pour afficher un critère d'évaluation
+function CriterionCard({ title, content }) {
+    return (
+        <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <h4 className="font-semibold text-slate-800 mb-1 text-sm">{title}</h4>
+            <p className="text-slate-600 text-sm leading-relaxed">{content}</p>
+        </div>
+    );
+}
+
+// Sous-composant pour afficher une correction spécifique
+function CorrectionItem({ data }) {
+    const [isOpen, setIsOpen] = useState(false);
+
+    return (
+        <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm hover:shadow-md transition-shadow">
+            <button 
+                onClick={() => setIsOpen(!isOpen)}
+                className="w-full text-left p-4 bg-slate-50 flex items-start justify-between gap-4 hover:bg-slate-100 transition-colors"
+            >
+                <div className="flex-1">
+                    <div className="line-through text-red-500 text-sm mb-1">{data.original}</div>
+                    <div className="text-emerald-600 font-medium text-sm flex items-center gap-1">
+                        <CheckCircle size={14} />
+                        {data.correction}
+                    </div>
+                </div>
+                <div className="text-slate-400 mt-1">
+                    {isOpen ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+                </div>
+            </button>
+            {isOpen && (
+                <div className="p-4 bg-white border-t border-slate-100 text-sm text-slate-600 leading-relaxed">
+                    <span className="font-semibold text-slate-700">Erklärung: </span>
+                    {data.explanation}
+                </div>
+            )}
+        </div>
+    );
+}
